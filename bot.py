@@ -1,113 +1,74 @@
+import io
 import os
-import base64
-import logging
-
-import aiohttp
 import discord
 from discord import app_commands
+from discord.ext import commands
+from google import genai
+from PIL import Image
 
-logging.basicConfig(level=logging.INFO)
-log = logging.getLogger("image-translator")
+DISCORD_TOKEN = os.getenv("DISCORD_TOKEN")
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 
-DISCORD_TOKEN = os.environ["DISCORD_TOKEN"]
-ANTHROPIC_API_KEY = os.environ["ANTHROPIC_API_KEY"]
-MODEL = os.environ.get("CLAUDE_MODEL", "claude-sonnet-4-6")
-DEFAULT_LANG = os.environ.get("TARGET_LANG", "Vietnamese")
-DEFAULT_SECTION = os.environ.get("TARGET_SECTION", "Unlocking Requirement(s)")
-
-MAX_IMAGE_BYTES = 5 * 1024 * 1024  # giới hạn ảnh của API
-IMAGE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
+ai_client = genai.Client(api_key=GEMINI_API_KEY)
 
 intents = discord.Intents.default()
-client = discord.Client(intents=intents)
-tree = app_commands.CommandTree(client)
+intents.message_content = True
+bot = commands.Bot(command_prefix="!", intents=intents)
 
 
-async def translate_image(session: aiohttp.ClientSession, url: str, media_type: str, lang: str, section: str = DEFAULT_SECTION) -> str:
-    async with session.get(url) as r:
-        r.raise_for_status()
-        data = await r.read()
-    if len(data) > MAX_IMAGE_BYTES:
-        return "Ảnh quá lớn (tối đa 5 MB)."
-
-    prompt = (
-        f"Trong ảnh này, tìm mục có tiêu đề \"{section}\" và chỉ dịch nội dung của mục đó sang {lang}. "
-        "Yêu cầu:\n"
-        "- Dùng văn phong học thuật, trang trọng, chính xác, mạch lạc; ưu tiên thuật ngữ chuẩn và cấu trúc câu rõ ràng.\n"
-        "- GIỮ NGUYÊN, không dịch và không đổi chữ hoa/thường, tất cả danh từ riêng và thuật ngữ trong game: "
-        "tên vật phẩm, NPC, kỹ năng (kể cả subskill), kẻ địch, địa điểm, hiệu ứng trạng thái (ví dụ Burn), "
-        "cùng các nhãn trong ngoặc như (NPC), (Subskill), (Greater Artifact).\n"
-        "- Giữ đúng các con số và ý nghĩa gốc, không thêm hay bớt thông tin.\n"
-        "- Trình bày: dòng đầu là tiêu đề mục đã dịch, các dòng sau là nội dung đã dịch.\n"
-        f"- Nếu ảnh không có mục \"{section}\", hãy nói ngắn gọn là không tìm thấy mục đó. "
-        "Chỉ trả về bản dịch, không giải thích thêm."
-    )
-    payload = {
-        "model": MODEL,
-        "max_tokens": 1500,
-        "messages": [{
-            "role": "user",
-            "content": [
-                {"type": "image", "source": {
-                    "type": "base64",
-                    "media_type": media_type,
-                    "data": base64.b64encode(data).decode(),
-                }},
-                {"type": "text", "text": prompt},
-            ],
-        }],
-    }
-    headers = {
-        "x-api-key": ANTHROPIC_API_KEY,
-        "anthropic-version": "2023-06-01",
-        "content-type": "application/json",
-    }
-    async with session.post("https://api.anthropic.com/v1/messages", json=payload, headers=headers) as r:
-        body = await r.json()
-        if r.status != 200:
-            log.error("API error %s: %s", r.status, body)
-            return "Lỗi khi gọi API dịch, thử lại sau nhé."
-    return "".join(b.get("text", "") for b in body["content"] if b["type"] == "text").strip()
-
-
-def chunk(text: str, size: int = 1900):
-    for i in range(0, len(text), size):
-        yield text[i:i + size]
-
-
-@tree.command(name="translate", description="Dịch chữ trong ảnh")
-@app_commands.describe(image="Ảnh cần dịch", language="Ngôn ngữ đích (mặc định: tiếng Việt)", section="Tên mục cần dịch (mặc định: Unlocking Requirement(s))")
-async def translate(interaction: discord.Interaction, image: discord.Attachment, language: str = DEFAULT_LANG, section: str = DEFAULT_SECTION):
-    if image.content_type not in IMAGE_TYPES:
-        await interaction.response.send_message("Chỉ hỗ trợ PNG, JPEG, GIF, WebP.", ephemeral=True)
-        return
-    await interaction.response.defer(thinking=True)
-    async with aiohttp.ClientSession() as session:
-        result = await translate_image(session, image.url, image.content_type, language, section)
-    parts = list(chunk(result)) or ["(trống)"]
-    await interaction.followup.send(parts[0])
-    for p in parts[1:]:
-        await interaction.followup.send(p)
-
-
-@tree.context_menu(name="Dịch ảnh")
-async def translate_message(interaction: discord.Interaction, message: discord.Message):
-    images = [a for a in message.attachments if a.content_type in IMAGE_TYPES]
-    if not images:
-        await interaction.response.send_message("Tin nhắn này không có ảnh.", ephemeral=True)
-        return
-    await interaction.response.defer(thinking=True)
-    async with aiohttp.ClientSession() as session:
-        for img in images[:4]:
-            result = await translate_image(session, img.url, img.content_type, DEFAULT_LANG)
-            for p in chunk(result):
-                await interaction.followup.send(p)
-
-
-@client.event
+@bot.event
 async def on_ready():
-    await tree.sync()
-    log.info("Đã đăng nhập: %s", client.user)
+  await bot.tree.sync()
+  print(f"Bot da online duoi ten: {bot.user}")
 
 
-client.run(DISCORD_TOKEN)
+async def dich_anh(image_bytes: bytes) -> str:
+  image = Image.open(io.BytesIO(image_bytes))
+  prompt = (
+      "Bạn là một chuyên gia phân tích và dịch thuật game Dungeon Slasher."
+      " Hãy đọc chính xác toàn bộ văn bản (đặc biệt là 'Unlock Condition', mô"
+      " tả kỹ năng, chỉ số, hiệu ứng, nội tại) trong ảnh chụp màn hình này và"
+      " dịch sang tiếng Việt theo đúng các quy tắc nghiêm ngặt sau:\n\n1. **Văn"
+      " phong logic & học thuật:** Diễn đạt mạch lạc, rõ ràng, chặt chẽ về mặt"
+      " điều kiện - kết quả (ví dụ: cơ chế kích hoạt, điều kiện mở khóa, tương"
+      " tác chỉ số). Không dịch thoát ý lan man hay dùng từ lóng.\n2. **Quy ước"
+      " thuật ngữ bắt buộc:**\n   - Chuyển đổi từ 'tier' / 'Tier' thành 'level'"
+      " / 'Level' (ví dụ: Tier 3 -> Level 3).\n   - Giữ nguyên tiếng Anh đối"
+      " với TOÀN BỘ danh từ chuyên ngành, tên riêng, tên nhân vật, tên kỹ năng,"
+      " tên vật phẩm/Artifact/Weapon, hiệu ứng trạng thái và chỉ số viết tắt"
+      " (ví dụ: Bleed, Burn, Crit, Cooldown, Dash, Sub-skill, Main skill, Unlock"
+      " Condition...).\n3. **Độ chính xác tuyệt đối:** Giữ nguyên các con số,"
+      " phần trăm (%), ký hiệu toán học và điều kiện so sánh.\n\nChỉ trả về"
+      " theo đúng định dạng sau:\n- **Gốc:** [chép chính xác văn bản tiếng"
+      " Anh]\n- **Dịch:** [bản dịch tiếng Việt chuẩn logic, học thuật]"
+  )
+  response = ai_client.models.generate_content(
+      model="gemini-2.5-flash", contents=[prompt, image]
+  )
+  return response.text
+
+
+@bot.tree.command(
+    name="translate",
+    description="Dịch ảnh game Dungeon Slasher (logic, học thuật, giữ tên riêng)",
+)
+@app_commands.describe(image="Ảnh chụp màn hình game cần dịch")
+async def translate(
+    interaction: discord.Interaction, image: discord.Attachment
+):
+  if not image.content_type or not image.content_type.startswith("image/"):
+    await interaction.response.send_message(
+        "Tệp đính kèm không phải là hình ảnh!", ephemeral=True
+    )
+    return
+
+  await interaction.response.defer()
+  try:
+    img_bytes = await image.read()
+    ket_qua = await dich_anh(img_bytes)
+    await interaction.followup.send(ket_qua)
+  except Exception as e:
+    await interaction.followup.send(f"Lỗi khi gọi Gemini API: {e}")
+
+
+bot.run(DISCORD_TOKEN)
