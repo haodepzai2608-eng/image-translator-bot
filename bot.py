@@ -43,7 +43,7 @@ async def dich_anh(image_bytes: bytes) -> str:
       " Anh]\n- **Dịch:** [bản dịch tiếng Việt chuẩn logic, học thuật]"
   )
   response = ai_client.models.generate_content(
-      model="gemini-2.5-flash", contents=[prompt, image]
+      model="gemini-3.5-flash-lite", contents=[prompt, image]
   )
   return response.text
 
