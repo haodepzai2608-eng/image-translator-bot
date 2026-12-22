@@ -4,7 +4,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 from google import genai
-from PIL import Im
+from PIL import Image
 
 DISCORD_TOKEN = os.getenv("DISCORD_TOKEN")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
